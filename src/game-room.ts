@@ -1,12 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { GameState, PlayerGameView, Suit, Hand, Env, TrickRecord, BidHistoryEntry, Spectator, TrickLogEntry } from './types';
 import { NUM_PLAYERS, MAX_BID, CARD_SUITS, BID_SUITS } from './types';
-import { generateHands, getBidFromNum, getNumFromBid, getValidSuits, compareCards, getNumFromValue } from './bridge';
+import { generateHands, getBidFromNum, getNumFromBid, getValidSuits, compareCards, getNumFromValue, isCard } from './bridge';
 import { getGodBotBid, getGodBotPartnerCard, getGodBotCard } from './god-bot';
 import type { ClientMessage, ServerMessage } from './protocol';
 import { getSeasonStanding } from './season-db';
 import { bridgeNow, isLegacySeasonId, seasonAt, seasonById, skillSystemFor } from './seasons';
-import { sendMessage, isChatMember } from './telegram';
+import { sendMessage, isChatMember, escapeHtml } from './telegram';
 import { persistRatedResult } from './stats-db';
 import { insertGameHands, persistGameLog } from './game-logging';
 import { settleBetsAndUpdateElo } from './betting-db';
@@ -19,6 +19,10 @@ interface SessionInfo {
   playerId: string;
 }
 
+// Far above any real client message (chat is cut to 200 characters).
+const MAX_MESSAGE_LENGTH = 2048;
+const BOT_LEVELS = ['basic', 'intermediate', 'advanced', 'sophisticated', 'god'];
+
 // Finished hands waiting for D1/Telegram, saved atomically with the final state.
 const COMPLETIONS_KEY = 'completions';
 // Ratings read when the current hand was dealt ({ gameId, ... }); kept out of
@@ -28,6 +32,14 @@ const COMPLETION_RETRY_MS = 60_000;
 const COMPLETION_RETRY_MAX_MS = 30 * 60_000;
 // The shadow rating is a trial: stop retrying a hand after this many failures.
 const SHADOW_MAX_ATTEMPTS = 10;
+// How long a room waits for its first visitor. Group links stay usable for a day.
+const UNUSED_ROOM_MS = 30 * 60_000;
+const UNUSED_GROUP_ROOM_MS = 24 * 60 * 60_000;
+// Set until that first visitor arrives; kept out of 'state' like the snapshot.
+const UNOPENED_KEY = 'unopened';
+// When the group was last invited from the lobby; kept out of 'state' like the snapshot.
+const GROUP_INVITE_KEY = 'groupInviteAt';
+const GROUP_INVITE_COOLDOWN_MS = 30_000;
 
 export class GameRoom extends DurableObject {
   sessions: Map<WebSocket, SessionInfo>;
@@ -52,28 +64,42 @@ export class GameRoom extends DurableObject {
     const url = new URL(request.url);
 
     if (url.pathname === '/create' && request.method === 'POST') {
+      // Never overwrite a room that already uses this code; the Worker tries another one.
+      if (await this.getState()) return Response.json({ ok: false }, { status: 409 });
       const { roomCode, groupId, groupName, origin } = (await request.json()) as { roomCode: string; groupId?: string | null; groupName?: string | null; origin?: string | null };
       const state = this.createInitialState(roomCode, groupId ?? null, groupName ?? null, origin ?? null);
-      await this.ctx.storage.put({ state, [CHAT_HISTORY_KEY]: createChatHistory(roomCode) });
+      await this.ctx.storage.put({ state, [CHAT_HISTORY_KEY]: createChatHistory(roomCode), [UNOPENED_KEY]: true });
+      // Nobody may ever open this room, so book its cleanup now. The first visitor cancels it.
+      await this.ctx.storage.setAlarm(Date.now() + (groupId ? UNUSED_GROUP_ROOM_MS : UNUSED_ROOM_MS));
       return Response.json({ ok: true });
     }
 
     if (url.pathname === '/send-group-invite' && request.method === 'POST') {
-      const { origin } = (await request.json()) as { origin: string };
+      // The Worker sets playerId only from a verified sign-in.
+      const { origin, playerId } = (await request.json()) as { origin: string; playerId: string };
       const state = await this.getState();
-      if (state?.groupId) {
-        sendMessage(
-          (this.env as Env).TELEGRAM_BOT_TOKEN,
-          state.groupId,
-          `🃏 Join the game → ${origin}/bridge/#${state.roomCode}`,
-        ).catch(() => {});
+      if (!state?.groupId) return Response.json({ error: 'This room is not linked to Telegram.' }, { status: 404 });
+      if (![...state.players, ...state.spectators].some((p) => p.id === playerId)) {
+        return Response.json({ error: 'Join the room before inviting the group.' }, { status: 403 });
       }
+      const lastInvite = (await this.ctx.storage.get<number>(GROUP_INVITE_KEY)) ?? 0;
+      const wait = Math.ceil((lastInvite + GROUP_INVITE_COOLDOWN_MS - Date.now()) / 1000);
+      if (wait > 0) return Response.json({ error: `The group was just invited. Please wait ${wait}s.` }, { status: 429 });
+      await this.ctx.storage.put(GROUP_INVITE_KEY, Date.now());
+      this.ctx.waitUntil(sendMessage(
+        (this.env as Env).TELEGRAM_BOT_TOKEN,
+        state.groupId,
+        `🃏 Join the game → ${origin}/bridge/#${state.roomCode}`,
+      ));
       return Response.json({ ok: true });
     }
 
     if (url.pathname === '/phase') {
       const state = await this.getState();
-      return Response.json({ phase: state?.phase ?? null, gameId: state?.gameId ?? null });
+      const playerId = url.searchParams.get('playerId');
+      // Someone a bot is covering for still belongs to the hand.
+      const seated = !!playerId && !!state?.players.some((p) => p.id === playerId || p.originalPlayerId === playerId);
+      return Response.json({ phase: state?.phase ?? null, gameId: state?.gameId ?? null, seated });
     }
 
     const upgradeHeader = request.headers.get('Upgrade');
@@ -99,6 +125,8 @@ export class GameRoom extends DurableObject {
       this.ctx.acceptWebSocket(server);
       server.serializeAttachment(info);
       this.sessions.set(server, info);
+      // Left in place, that timer could remove the room seconds after a brief disconnect.
+      if (await this.ctx.storage.delete(UNOPENED_KEY)) await this.ctx.storage.deleteAlarm();
 
       const state = await this.getState();
       if (state) {
@@ -124,7 +152,7 @@ export class GameRoom extends DurableObject {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (typeof message !== 'string') return;
+    if (typeof message !== 'string' || message.length > MAX_MESSAGE_LENGTH) return;
 
     const session = this.sessions.get(ws);
     if (!session) return;
@@ -136,6 +164,8 @@ export class GameRoom extends DurableObject {
       ws.send(JSON.stringify({ type: 'error', message: 'Invalid JSON' }));
       return;
     }
+    // Field types come from the client too: each handler checks the values it uses.
+    if (!msg || typeof msg !== 'object') return;
 
     const state = await this.getState();
     if (!state) {
@@ -211,7 +241,7 @@ export class GameRoom extends DurableObject {
         await this.handleInitiateAbandon(state, session.playerId, ws);
         break;
       case 'respondAbandon':
-        await this.handleRespondAbandon(state, session.playerId, msg.accept);
+        await this.handleRespondAbandon(state, session.playerId, msg.accept === true);
         break;
     }
   }
@@ -326,7 +356,7 @@ export class GameRoom extends DurableObject {
             this.ctx.waitUntil(sendMessage(
               (this.env as Env).TELEGRAM_BOT_TOKEN,
               state.groupId,
-              `<a href="tg://user?id=${targetTgId}">${originalPlayerName}</a>, you were away for 90 seconds and have been replaced by a bot. Rejoin anytime to take back your seat. 🤖`,
+              `<a href="tg://user?id=${targetTgId}">${escapeHtml(originalPlayerName)}</a>, you were away for 90 seconds and have been replaced by a bot. Rejoin anytime to take back your seat. 🤖`,
             ));
           }
           needsSave = true;
@@ -827,13 +857,13 @@ export class GameRoom extends DurableObject {
 
     // Notify Telegram group on each new join
     if (state.groupId && state.origin) {
-      const playerNames = state.players.map((p) => p.name).join(', ');
+      const playerNames = state.players.map((p) => escapeHtml(p.name)).join(', ');
       const n = state.players.length;
       const joinLink = `${state.origin}/bridge/#${state.roomCode}`;
       sendMessage(
         (this.env as Env).TELEGRAM_BOT_TOKEN,
         state.groupId,
-        `👤 <b>${name}</b> joined the lobby! (${n}/4)\nPlayers: ${playerNames}\n🃏 Join → ${joinLink}`,
+        `👤 <b>${escapeHtml(name)}</b> joined the lobby! (${n}/4)\nPlayers: ${playerNames}\n🃏 Join → ${joinLink}`,
       ).catch(() => {});
     }
   }
@@ -847,7 +877,7 @@ export class GameRoom extends DurableObject {
 
     const seat = this.getSeatPlayer(state, playerId);
     if (seat !== state.turn) return;
-    if (bidNum <= state.bid || bidNum > MAX_BID) return;
+    if (!Number.isInteger(bidNum) || bidNum <= state.bid || bidNum > MAX_BID) return;
 
     const bidStr = getBidFromNum(bidNum);
     const parts = bidStr.split(' ');
@@ -963,7 +993,7 @@ export class GameRoom extends DurableObject {
       sendMessage(
         (this.env as Env).TELEGRAM_BOT_TOKEN,
         state.groupId,
-        `🔨 ${state.players[state.bidder].name} bid ${getBidFromNum(state.bid)}`,
+        `🔨 ${escapeHtml(state.players[state.bidder].name)} bid ${getBidFromNum(state.bid)}`,
       ).catch(() => {});
     }
 
@@ -981,9 +1011,9 @@ export class GameRoom extends DurableObject {
     const seat = this.getSeatPlayer(state, playerId);
     if (seat !== state.bidder) return;
 
-    const cardParts = card.split(' ');
-    if (cardParts.length !== 2) return;
-    const [cardValue, cardSuit] = cardParts;
+    // Any real card may be called, including one of the bidder's own (playing alone).
+    if (!isCard(card)) return;
+    const [cardValue, cardSuit] = card.split(' ');
 
     // Invalidate any in-progress abandon vote when the phase changes (spec requirement)
     if (state.abandonVote) {
@@ -1046,6 +1076,7 @@ export class GameRoom extends DurableObject {
     const seat = this.getSeatPlayer(state, playerId);
     if (seat !== state.turn) return;
 
+    if (typeof card !== 'string') return;
     const cardParts = card.split(' ');
     if (cardParts.length !== 2) return;
     const [cardValue, cardSuit] = cardParts;
@@ -1202,7 +1233,7 @@ export class GameRoom extends DurableObject {
   ): Promise<void> {
     const spectator = state.spectators.find((s) => s.id === playerId);
     if (!spectator) return;
-    if (seat < -2 || seat >= NUM_PLAYERS) return; // -2 = full board, -1 = unset, 0-3 = specific seat
+    if (!Number.isInteger(seat) || seat < -2 || seat >= NUM_PLAYERS) return; // -2 = full board, -1 = unset, 0-3 = specific seat
     spectator.watchingSeat = seat;
     await this.saveState(state);
     ws.send(JSON.stringify(this.buildStateMessage(state, playerId)));
@@ -2649,7 +2680,7 @@ export class GameRoom extends DurableObject {
     this.broadcast({ type: 'gameStart', turn: state.firstBidder });
     this.broadcastFullState(state);
     if (state.groupId) {
-      const names = state.players.map((p) => p.name).join(', ');
+      const names = state.players.map((p) => escapeHtml(p.name)).join(', ');
       const isPracticeStart = state.players.filter((p) => p.isBot).length >= 2;
       sendMessage(
         (this.env as Env).TELEGRAM_BOT_TOKEN,
@@ -2665,6 +2696,7 @@ export class GameRoom extends DurableObject {
     const requestor = state.players.find((p) => p.id === playerId);
     if (!requestor || requestor.seat !== 0) return;
     if (state.players.length >= NUM_PLAYERS) return;
+    if (!BOT_LEVELS.includes(level)) return;
 
     const botSeat = state.players.length;
     let botName: string;
@@ -2931,7 +2963,7 @@ export class GameRoom extends DurableObject {
         await sendMessage(
           (this.env as Env).TELEGRAM_BOT_TOKEN,
           state.groupId,
-          `<a href="tg://user?id=${targetTgId}">${target.name}</a>, you're being pinged in the game! 🎴`,
+          `<a href="tg://user?id=${targetTgId}">${escapeHtml(target.name)}</a>, you're being pinged in the game! 🎴`,
         );
       } catch (err) {
         senderWs.send(JSON.stringify({ type: 'error', message: 'Failed to send ping.' }));

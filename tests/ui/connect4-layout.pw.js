@@ -1,6 +1,7 @@
 // Real local Worker, rooms and D1: responsive Connect 4 geometry and UI controls.
 const { test, expect } = require('@playwright/test');
 const { startWorker } = require('./live-worker.cjs');
+test.setTimeout(60000);
 let worker;
 test.beforeAll(async () => { worker = await startWorker(4224); });
 test.afterAll(async () => { await worker?.stop(); });

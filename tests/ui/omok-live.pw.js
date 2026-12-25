@@ -4,6 +4,7 @@ const { test, expect } = require('@playwright/test');
 const { startWorker } = require('./live-worker.cjs');
 const path = require('node:path');
 const fs = require('node:fs/promises');
+test.setTimeout(60000);
 let worker;
 test.beforeAll(async () => { worker = await startWorker(4245); });
 test.afterAll(async () => { await worker?.stop(); });

@@ -1,7 +1,7 @@
 import type { Env } from './types';
 import { verifyTelegramAuth, signJwt, verifyJwt } from './auth';
 import { upsertUser, getUser, updateDisplayName, upsertGroup } from './db';
-import { sendMessage, parseUpdate, parseGameSelection, sendGameMenu, answerGameSelection, setBotCommands, escapeHtml, type TelegramCommand } from './telegram';
+import { sendMessage, getGroupName, getMemberName, isChatMember, parseUpdate, parseGameSelection, sendGameMenu, answerGameSelection, setBotCommands, escapeHtml, type TelegramCommand } from './telegram';
 import { GAME_CATALOG } from './games';
 import { getPlayerStats, getPairStats, type StatsSeasonScope } from './stats-db';
 import { getHandRatingChanges, getSeasonGroupLeaderboard, getSeasonLeaderboard } from './season-db';
@@ -29,6 +29,18 @@ function generateRoomCode(): string {
   const arr = new Uint8Array(4);
   crypto.getRandomValues(arr);
   return Array.from(arr, (b) => chars[b % chars.length]).join('');
+}
+
+/** Creates a Bridge room (retrying on the rare code collision). Returns null if none could be allocated. */
+async function createBridgeRoom(env: Env, extra: Record<string, unknown> = {}): Promise<string | null> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const roomCode = generateRoomCode();
+    const res = await env.GAME_ROOM.getByName(roomCode).fetch(
+      new Request('https://internal/create', { method: 'POST', body: JSON.stringify({ roomCode, ...extra }) }),
+    );
+    if (res.ok) return roomCode;
+  }
+  return null;
 }
 
 /** Creates a Regicide room (retrying on the rare code collision). Returns null if none could be allocated. */
@@ -147,50 +159,55 @@ const HELP_TEXT = [
 /** Handles one bot command from a group chat. */
 async function handleTelegramCommand(cmd: TelegramCommand, env: Env, origin: string): Promise<void> {
   const token = env.TELEGRAM_BOT_TOKEN;
-  const who = `<b>@${escapeHtml(cmd.fromUsername)}</b>`;
+  // The update may be forged, so every name the bot uses comes from Telegram.
+  const [groupName, sender] = await Promise.all([
+    getGroupName(token, cmd.chatId),
+    getMemberName(token, cmd.chatId, cmd.fromUserId),
+  ]);
+  if (groupName === null) { // the bot is not in this group, so it could not answer there either
+    console.warn('Telegram command ignored: Telegram does not know this group for this bot');
+    return;
+  }
+  const who = sender ? `<b>${escapeHtml(sender)}</b>` : 'Someone';
   switch (cmd.command) {
     case 'newgame':
       await sendGameMenu(token, cmd.chatId);
       return;
     case 'newbridge': {
-      await upsertGroup(env.DB, cmd.chatId, cmd.groupName);
-      const roomCode = generateRoomCode();
-      await env.GAME_ROOM.getByName(roomCode).fetch(
-        new Request('https://internal/create', {
-          method: 'POST',
-          body: JSON.stringify({ roomCode, groupId: cmd.chatId, groupName: cmd.groupName, origin }),
-        }),
-      );
-      await sendMessage(token, cmd.chatId, `🃏 ${who} started a new Bridge game!\nJoin → ${origin}/bridge/#${roomCode}\n\n<i>Fancy co-op instead? /newregicide</i>`);
+      await upsertGroup(env.DB, cmd.chatId, groupName);
+      const roomCode = await createBridgeRoom(env, { groupId: cmd.chatId, groupName, origin });
+      await sendMessage(token, cmd.chatId, roomCode
+        ? `🃏 ${who} started a new Bridge game!\nJoin → ${origin}/bridge/#${roomCode}\n\n<i>Fancy co-op instead? /newregicide</i>`
+        : '🃏 Could not start a Bridge game right now — please try again.');
       return;
     }
     case 'newregicide': {
-      await upsertGroup(env.DB, cmd.chatId, cmd.groupName);
-      const roomCode = await createRegicideRoom(env, { groupId: cmd.chatId, groupName: cmd.groupName, origin });
+      await upsertGroup(env.DB, cmd.chatId, groupName);
+      const roomCode = await createRegicideRoom(env, { groupId: cmd.chatId, groupName, origin });
       await sendMessage(token, cmd.chatId, roomCode
         ? `♛ ${who} started a Regicide game — storm the castle together (1–4 players)!\nJoin → ${origin}/regicide/#${roomCode}`
         : '♛ Could not start a Regicide game right now — please try again.');
       return;
     }
     case 'newtaidi': {
-      await upsertGroup(env.DB, cmd.chatId, cmd.groupName);
-      const roomCode = await createTaiDiRoom(env, { groupId: cmd.chatId, groupName: cmd.groupName, origin });
+      await upsertGroup(env.DB, cmd.chatId, groupName);
+      const roomCode = await createTaiDiRoom(env, { groupId: cmd.chatId, groupName, origin });
       await sendMessage(token, cmd.chatId, roomCode
         ? `🎴 ${who} started a Tai Di game — first to empty their hand wins (2–4 players)!\nJoin → ${origin}/taidi/#${roomCode}`
         : '🎴 Could not start a Tai Di game right now — please try again.');
       return;
     }
     case 'newconnect4': {
-      await upsertGroup(env.DB, cmd.chatId, cmd.groupName);
-      const roomCode = await createConnect4Room(env, { groupId: cmd.chatId, groupName: cmd.groupName, origin });
+      await upsertGroup(env.DB, cmd.chatId, groupName);
+      const roomCode = await createConnect4Room(env, { groupId: cmd.chatId, groupName, origin });
       await sendMessage(token, cmd.chatId, roomCode
         ? `🔴 ${who} started a Connect 4 game — connect four in a row to win (2 players)!\nJoin → ${origin}/connect4/#${roomCode}`
         : '🔴 Could not start a Connect 4 game right now — please try again.');
       return;
     }
     case 'newomok': {
-      await upsertGroup(env.DB, cmd.chatId, cmd.groupName);
-      const roomCode = await createOmokRoom(env, { groupId: cmd.chatId, groupName: cmd.groupName, origin });
+      await upsertGroup(env.DB, cmd.chatId, groupName);
+      const roomCode = await createOmokRoom(env, { groupId: cmd.chatId, groupName, origin });
       await sendMessage(token, cmd.chatId, roomCode
         ? `⚫ ${who} started an Omok game — connect five in a row to win (2 players)!\nJoin → ${origin}/omok/#${roomCode}`
         : '⚫ Could not start an Omok game right now — please try again.');
@@ -357,39 +374,51 @@ export default {
     }
 
     if (url.pathname === '/api/create' && request.method === 'POST') {
-      const body = await request.json<{ groupId?: string | null; groupName?: string | null; sendInvite?: boolean; fromName?: string }>().catch(() => ({} as { groupId?: string | null; groupName?: string | null; sendInvite?: boolean; fromName?: string }));
-      const roomCode = generateRoomCode();
-      const stub = env.GAME_ROOM.getByName(roomCode);
-      const origin = new URL(request.url).origin;
-      await stub.fetch(
-        new Request('https://internal/create', {
-          method: 'POST',
-          body: JSON.stringify({ roomCode, groupId: body.groupId ?? null, groupName: body.groupName ?? null, origin }),
-        }),
-      );
-      if (body.sendInvite && body.groupId) {
-        const fromName = body.fromName ?? 'Someone';
-        sendMessage(
+      const body = (await request.json<{ groupId?: unknown; groupName?: unknown; sendInvite?: unknown } | null>().catch(() => null)) ?? {};
+      const origin = url.origin;
+      // Anyone may create an unlinked room. The bot posts a linked room's progress to its
+      // Telegram group, so linking takes a signed-in member of that group.
+      let link: { groupId: string; groupName: string | null; creator: string } | null = null;
+      if (body.groupId) {
+        const claims = await getAuthClaims(request, env.JWT_SECRET);
+        if (!claims) return Response.json({ error: 'Please sign in to create a game for a group.' }, { status: 401 });
+        const groupId = body.groupId;
+        if (typeof groupId !== 'string' || !/^-\d{1,20}$/.test(groupId)) return Response.json({ error: 'Invalid group' }, { status: 400 });
+        if (!(await isChatMember(env.TELEGRAM_BOT_TOKEN, groupId, Number(claims.sub)))) {
+          return Response.json({ error: 'Only members of this Telegram group can create a game for it.' }, { status: 403 });
+        }
+        const user = await getUser(env.DB, Number(claims.sub)).catch(() => null);
+        link = {
+          groupId,
+          groupName: typeof body.groupName === 'string' ? body.groupName.slice(0, 128) : null,
+          creator: normalizePlayerName(user?.display_name) || normalizePlayerName(claims.name) || 'Someone',
+        };
+      }
+      const roomCode = await createBridgeRoom(env, { groupId: link?.groupId ?? null, groupName: link?.groupName ?? null, origin });
+      if (!roomCode) return Response.json({ error: 'Could not allocate a room' }, { status: 503 });
+      if (link && body.sendInvite) {
+        // waitUntil: an un-awaited request is dropped once the response has been returned.
+        ctx.waitUntil(sendMessage(
           env.TELEGRAM_BOT_TOKEN,
-          body.groupId,
-          `🃏 <b>${fromName}</b> started a new game!\nJoin → ${origin}/bridge/#${roomCode}`,
-        ).catch(() => {});
+          link.groupId,
+          `🃏 <b>${escapeHtml(link.creator)}</b> started a new game!\nJoin → ${origin}/bridge/#${roomCode}`,
+        ));
       }
       return Response.json({ roomCode });
     }
 
     if (url.pathname === '/api/send-group-invite' && request.method === 'POST') {
-      const body = await request.json<{ room: string }>().catch(() => null);
-      if (!body?.room) return new Response('Missing room', { status: 400 });
-      const stub = env.GAME_ROOM.getByName(body.room.toUpperCase());
-      const origin = new URL(request.url).origin;
-      await stub.fetch(
+      const claims = await getAuthClaims(request, env.JWT_SECRET);
+      if (!claims) return Response.json({ error: 'Please sign in to invite the group.' }, { status: 401 });
+      const body = await request.json<{ room?: unknown } | null>().catch(() => null);
+      if (typeof body?.room !== 'string' || !body.room) return Response.json({ error: 'Missing room' }, { status: 400 });
+      // The room checks that this player is in it, and how recently the group was invited.
+      return env.GAME_ROOM.getByName(body.room.toUpperCase()).fetch(
         new Request('https://internal/send-group-invite', {
           method: 'POST',
-          body: JSON.stringify({ origin }),
+          body: JSON.stringify({ origin: url.origin, playerId: `tg_${claims.sub}` }),
         }),
       );
-      return Response.json({ ok: true });
     }
 
     // --- Regicide (co-op, 1–4 players) ---
@@ -668,21 +697,21 @@ export default {
       const roomCode = url.searchParams.get('room');
       if (!roomCode) return new Response('Missing room code', { status: 400 });
 
-      // If a JWT token is present and valid, override playerId with the stable tg_ id
-      const token = url.searchParams.get('token');
-      let forwardRequest = request;
-      if (token) {
-        const claims = await verifyJwt(token, env.JWT_SECRET);
-        if (claims) {
-          const newUrl = new URL(request.url);
-          newUrl.searchParams.set('playerId', `tg_${claims.sub}`);
-          newUrl.searchParams.delete('token'); // don't forward the token to the DO
-          forwardRequest = new Request(newUrl.toString(), request);
-        }
+      // Only a verified JWT yields a tg_ id (which the room requires to take a seat, watch or be rated).
+      // A caller-supplied playerId is confined to the guest_ namespace, as in the other games.
+      const forward = new URL(request.url);
+      const token = forward.searchParams.get('token');
+      const claims = token ? await verifyJwt(token, env.JWT_SECRET) : null;
+      forward.searchParams.delete('token'); // never forward credentials to the room
+      if (claims) {
+        forward.searchParams.set('playerId', `tg_${claims.sub}`);
+      } else {
+        const guest = (forward.searchParams.get('playerId') ?? '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 64);
+        forward.searchParams.set('playerId', `guest_${guest || crypto.randomUUID()}`);
       }
 
       const stub = env.GAME_ROOM.getByName(roomCode);
-      return stub.fetch(forwardRequest);
+      return stub.fetch(new Request(forward.toString(), request));
     }
 
     if (url.pathname === '/api/telegram' && request.method === 'POST') {
@@ -748,7 +777,8 @@ export default {
       const groupId = url.searchParams.get('groupId') ?? undefined;
       const now = bridgeNow(env);
       const data = await getPlayerStats(env.DB, groupId, statsScope(resolveSeason(url.searchParams.get('season'), now), now));
-      return Response.json(data);
+      // Anyone can read this, so leave Telegram ids out, as the other games' stats do.
+      return Response.json(data.map(({ telegramId: _, ...row }) => row));
     }
 
     if (url.pathname === '/api/stats/pairs' && request.method === 'GET') {
@@ -758,9 +788,18 @@ export default {
       return Response.json(data);
     }
 
+    // The stats screen's group filter: only the groups the caller has rated hands in. Group
+    // names and chat ids are private to their members, so signed-out visitors get an empty list.
     if (url.pathname === '/api/groups' && request.method === 'GET') {
+      const claims = await getAuthClaims(request, env.JWT_SECRET);
+      if (!claims) return Response.json([]);
       const rows = await env.DB
-        .prepare('SELECT group_id, group_name FROM groups ORDER BY group_name ASC')
+        .prepare(
+          `SELECT group_id, group_name FROM groups
+           WHERE group_id IN (SELECT group_id FROM game_records WHERE telegram_id = ?)
+           ORDER BY group_name ASC`,
+        )
+        .bind(Number(claims.sub))
         .all<{ group_id: string; group_name: string }>();
       const groups = (rows.results ?? []).map((r) => ({
         groupId: r.group_id,
@@ -776,7 +815,7 @@ export default {
       const claims = await getAuthClaims(request, env.JWT_SECRET);
       if (!claims) return Response.json({ error: 'Unauthorized' }, { status: 401 });
       const limitRaw = Number(url.searchParams.get('limit') ?? '20');
-      const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? limitRaw : 20, 1), 100);
+      const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? Math.trunc(limitRaw) : 20, 1), 100);
       const beforeRaw = url.searchParams.get('before');
       const before = beforeRaw && Number.isFinite(Number(beforeRaw)) ? Number(beforeRaw) : null;
       const games = await listUserGames(env.DB, Number(claims.sub), limit, before);
@@ -789,8 +828,9 @@ export default {
       if (match && request.method === 'GET') {
         const claims = await getAuthClaims(request, env.JWT_SECRET);
         if (!claims) return Response.json({ error: 'Unauthorized' }, { status: 401 });
-        const gameId = decodeURIComponent(match[1]);
-        const replay = await getGameReplay(env.DB, gameId, Number(claims.sub));
+        let gameId = '';
+        try { gameId = decodeURIComponent(match[1]); } catch { /* malformed escape: no such game */ }
+        const replay = gameId ? await getGameReplay(env.DB, gameId, Number(claims.sub)) : null;
         if (!replay) return Response.json({ error: 'Not found' }, { status: 404 });
         return Response.json(replay);
       }
@@ -829,8 +869,8 @@ export default {
       const claims = await getAuthClaims(request, env.JWT_SECRET);
       if (!claims) return Response.json({ error: 'Login required to bet' }, { status: 401 });
 
-      const body = await request.json<{ room: string; prediction: string; watchedSeat: number }>().catch(() => null);
-      if (!body?.room || !body.prediction) {
+      const body = await request.json<{ room?: unknown; prediction?: unknown; watchedSeat?: unknown } | null>().catch(() => null);
+      if (typeof body?.room !== 'string' || !body.room || !body.prediction) {
         return Response.json({ error: 'Missing room or prediction' }, { status: 400 });
       }
       if (body.prediction !== 'win' && body.prediction !== 'lose') {
@@ -839,9 +879,11 @@ export default {
 
       const room = body.room.toUpperCase();
       const stub = env.GAME_ROOM.getByName(room);
-      const phaseRes = await stub.fetch(new Request('https://internal/phase'));
-      const { phase, gameId } = await phaseRes.json<{ phase: string | null; gameId: string | null }>();
+      const phaseRes = await stub.fetch(new Request(`https://internal/phase?playerId=tg_${claims.sub}`));
+      const { phase, gameId, seated } = await phaseRes.json<{ phase: string | null; gameId: string | null; seated: boolean }>();
 
+      // Bets are for spectators: a player can influence the result.
+      if (seated) return Response.json({ error: 'Players cannot bet on their own hand' }, { status: 403 });
       if (phase !== 'bidding') {
         return Response.json({ error: 'Bets can only be placed during the bidding phase' }, { status: 409 });
       }
@@ -855,8 +897,8 @@ export default {
         gameId,
         `tg_${claims.sub}`,
         displayName,
-        body.watchedSeat ?? -1,
-        body.prediction as 'win' | 'lose',
+        Number.isInteger(body.watchedSeat) ? body.watchedSeat as number : -1,
+        body.prediction,
       );
 
       if (!result.ok) return Response.json({ error: result.reason }, { status: 409 });

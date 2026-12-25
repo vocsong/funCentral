@@ -85,6 +85,8 @@ The Python files, `bot/`, `game/`, `requirements.txt`, Docker files and
   `localStorage.authToken` and the saved `playerName` work across this origin.
   Bridge keeps its client login flow in `app.js`; Regicide and Tai Di use `fc-auth.js`.
   A URL/player name, bot link or unverified Mini App data is not authentication.
+  Each `/api/…/ws` route sets `playerId=tg_<id>` only from a verified JWT,
+  strips the token, and confines any caller-supplied ID to `guest_…`.
 - **Presentation:** reuse `/style.css` components for cards, felt, seats,
   buttons and layouts; layer game-specific CSS above them. Shared style or
   leaderboard changes need regression coverage on the hub and both games.
@@ -95,6 +97,8 @@ The Python files, `bot/`, `game/`, `requirements.txt`, Docker files and
   `players` and `emoji`; button data is `newgame:<id>`. Selection callbacks
   are acknowledged before creating a room in the originating group;
   unsupported/private selections are acknowledged without creating rooms.
+  From the website, linking a Bridge room to a group takes a signed-in member
+  of that group; the lobby invite takes someone in the room and has a cooldown.
   Typed `/newbridge`, `/newregicide` and `/newtaidi` shortcuts remain, as do
   `/newregicidegame` and `/newtaidigame`. The registered menu is `newgame`, `leaderboard`, `help`.
   Static hub tiles are still authored in `static/index.html`; the catalog

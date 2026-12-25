@@ -24,10 +24,14 @@ clean `npm audit` does **not** patch Node itself. See the
 Production runs on Cloudflare Workers/workerd, not this local Node binary;
 Cloudflare's managed runtime patch status must be verified separately.
 
-The scoped `gitnexus` → `glob` override selects glob 14.0.3+ and its patched
-minimatch 11.x dependency for GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249.
-Remove it when GitNexus's own dependency range includes patched versions,
-then reinstall and repeat the audit and tooling checks.
+The scoped `gitnexus` → `glob` override selects glob 14.0.6+ (GHSA-c6wh-w8c3-cv3g,
+GHSA-qxr8-q827-836c) and its patched minimatch 11.x dependency for
+GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249. The `@ladybugdb/core` → `cmake-js`
+override selects cmake-js 9, the first to use tar 8: the tar 7 advisories have
+no 7.x fix, and cmake-js 8 does not work with tar 8. Only compiling GitNexus's
+database from source uses it; installs use the prebuilt binary.
+Remove each override when the package's own dependency range includes patched
+versions, then reinstall and repeat the audit and tooling checks.
 All app tooling is in `devDependencies`: an environment that omits dev
 packages must explicitly include them. Use the lockfile, not a global
 Wrangler install, as the tooling source of truth.
@@ -59,6 +63,10 @@ games share the sign-in token and profile. Production must have
 Local dev login does not require a real Telegram bot token. Do not exercise
 real bot/webhook commands from local development unless intentionally
 configured; automated bot coverage captures outbound requests instead.
+
+Game WebSockets grant a registered `tg_` identity only from a valid token; any
+other supplied player ID becomes a `guest_` ID that cannot take a seat. Use Dev
+Login locally rather than a hand-made `tg_` ID.
 
 ## Initialize local D1 and run
 

@@ -34,7 +34,7 @@ Current guides: [architecture / adding a game](docs/architecture.md),
 
 ### Regicide (`src/regicide/`)
 - **`engine.ts`** — pure rules engine (no Cloudflare deps), unit-tested in `tests/regicide-engine.test.ts`. Card codes are rank+suit letter (`7H`, `10S`, `KC`), Jesters `X1`/`X2`; pile index 0 = top. Actions (`playCards`, `yieldTurn`, `discardCards`, `chooseNextPlayer`, `flipSoloJester`) mutate the game and return an error string or `null`.
-- **`room.ts`** — `RegicideRoom` DO: lobby (≤4 seats, first seated player hosts), start, engine actions and per-player views (spectators get no private hand). Shuffles use a seeded PRNG in room state. Authoritative transitions are saved before external I/O; delayed membership/rating callbacks merge into the latest state. A durable completion outbox retries D1 failures and survives restarts. Empty rooms purge after 30 minutes only when no results remain pending.
+- **`room.ts`** — `RegicideRoom` DO: lobby (≤4 seats, first seated player hosts), start, engine actions and per-player views (spectators get no private hand). Shuffles use `secureRandom` (`src/random.ts`, as in Tai Di, 6 nimmt! and Flip 7); only a dev/test seed makes them reproducible. Never deal hidden cards with `Math.random`. Authoritative transitions are saved before external I/O; delayed membership/rating callbacks merge into the latest state. A durable completion outbox retries D1 failures and survives restarts. Empty rooms purge after 30 minutes only when no results remain pending.
 - **Client (`static/regicide/regicide.js`):** every state renders immediately from the server view (keyed hand, forecast of the selected attack computed from public view fields). New log entries (`seq` > the previous view's) then replay as cosmetic animations on the `#fx` layer and on real elements via the Web Animations API. `#fx` never takes input, real elements never keep a forwards fill, a newer state finishes running animations first, and reduced motion or a hidden tab skips them. Tests that tap cards wait for hand animations to settle (`handSettled` in `regicide-live.pw.js`). The view's `yielded` array (each seat's last turn was a yield) explains blocked yields.
 - **Identity:** `/api/regicide/ws` turns a valid JWT into `playerId=tg_<id>` (+ the profile name); anything else becomes `guest_…`, which can watch but not take a seat.
 - **Spectators:** an invite link opens the room for anyone; signed-out visitors watch as guests and get a "Sign in to Play" path back to the room. The view's `spectators` array holds connected unseated names (guests are "Guest"), derived from live sockets rather than stored state; a watcher arriving or leaving is broadcast. The top-bar 👁 count and the lobby list show it to everyone. Someone who arrived while a game was running is not auto-seated when it returns to the lobby — they use "Take a Seat".
@@ -112,7 +112,7 @@ See [deployment](docs/deployment.md) for the workflow and rollout checkpoint.
 
 **WebSocket flow:** Clients send room/session information and a saved token when available. The Worker verifies identity, forwards to the game's DO, and the room accepts with `ctx.acceptWebSocket()` (hibernation API), serializing session attachments for reconnect/rehydration. Client-supplied names/IDs do not replace verified identity.
 
-**Inactivity cleanup:** Empty Bridge rooms use a five-minute alarm. Regicide uses 30 minutes and preserves pending result work until successful persistence.
+**Inactivity cleanup:** Empty Bridge rooms use a five-minute alarm (30 minutes for a new room nobody opens, 24 hours if it is linked to a group). Regicide uses 30 minutes and preserves pending result work until successful persistence.
 
 ### WebSocket Protocol
 
@@ -159,7 +159,9 @@ remain separately authored.
 - `/newgame` is **not** a Bridge alias. Buttons use `callback_data=newgame:<id>`; selection callbacks are acknowledged before room creation in the originating group. Unsupported/private selections are acknowledged without creating rooms.
 - The registered "/" menu is `newgame`, `leaderboard`, `help`, managed from code with `setMyCommands` for group chats. Typed game shortcuts remain supported but need not appear in that menu. Game additions do not need a manual BotFather command-menu update; webhook/domain changes remain intentional bot-owner operations.
 - Group Regicide joins verify membership. Non-members can play and be rated globally but are flagged "⚠️ not in group" and excluded from `regicide_group_stats`. Lobby/start/result posts go to the linked group.
+- `/api/create` with a `groupId` needs a signed-in member of that group (checked with the Bot API) and announces under the profile name; `/api/send-group-invite` needs a player or spectator of the room, once per 30 s. Rooms never overwrite a code in use (409; the Worker retries).
 - Escape user-controlled names in HTML bot messages. Keep games' ratings and group boards separate.
+- Anyone can post an update to `/api/telegram`, so never repeat a name from one. `getGroupName` and `getMemberName` ask Telegram; a command for a group the bot is not in is ignored, and a sender Telegram does not confirm is "Someone" (it only guarantees member lookups where the bot is an admin).
 - `tests/telegram.test.ts` and `tests/ui/telegram-live.pw.js` cover parsing/local webhook behavior with Bot API calls captured via Miniflare `outboundService`; they do not establish real Telegram/WebView compatibility. See [testing](docs/testing.md) for chooser/callback regression requirements.
 
 ## Bridge Game History & Replay

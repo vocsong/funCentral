@@ -22,13 +22,10 @@ function parseHash() {
 
 const hashInfo = parseHash();
 
-// Prefer playerId from URL (cross-browser handoff), then localStorage, then generate new
+// Prefer playerId from URL (cross-browser handoff), then localStorage, then generate new.
+// The server only grants a registered tg_ identity from a verified token, never from this value.
 let playerId = hashInfo.pid || localStorage.getItem('playerId');
-if (!playerId) {
-  // On localhost, prefix with tg_ to bypass the Telegram auth check on the server
-  const prefix = (location.hostname === 'localhost' || location.hostname === '127.0.0.1') ? 'tg_dev_' : '';
-  playerId = prefix + crypto.randomUUID();
-}
+if (!playerId) playerId = crypto.randomUUID();
 localStorage.setItem('playerId', playerId);
 
 let playerName = localStorage.getItem('playerName') || '';
@@ -558,7 +555,7 @@ async function loadStats() {
     const [playersRes, pairsRes, groupsRes, bettingRes, seasonsRes] = await Promise.all([
       fetch(`/api/stats${query}`),
       fetch(`/api/stats/pairs${query}`),
-      fetch('/api/groups'),
+      fetch('/api/groups', { headers }),
       fetch('/api/betting/leaderboard', { headers }),
       fetch('/api/bridge/seasons'),
     ]);
@@ -566,6 +563,11 @@ async function loadStats() {
     if (pairsRes.ok) statsData.pairs = await pairsRes.json();
     if (groupsRes.ok) {
       statsGroups = await groupsRes.json();
+      // Signed out or a different player since the filter was chosen: go back to everyone.
+      if (statsGroupId && !statsGroups.some((g) => g.groupId === statsGroupId)) {
+        statsGroupId = null;
+        return loadStats();
+      }
       renderStatsGroupDropdown();
     }
     if (bettingRes.ok) statsData.betting = await bettingRes.json();
@@ -1158,7 +1160,7 @@ function createCardEl(value, suit, opts = {}) {
   }
   if (opts.trumpFire) div.classList.add('card-trump-fire');
   if (opts.partnerGlow) div.classList.add('card-partner-glow');
-  div.innerHTML = `<span class="card-value">${value}</span><span class="card-suit">${suit}</span>`;
+  div.innerHTML = `<span class="card-value">${esc(value)}</span><span class="card-suit">${esc(suit)}</span>`;
   if (opts.onClick && !opts.disabled) {
     div.addEventListener('click', () => opts.onClick(value, suit));
   }
@@ -3097,10 +3099,9 @@ function renderGameOver(s) {
 }
 
 // --- Utils ---
+/** Escapes text for HTML content and for quoted attribute values. Null and undefined render as nothing. */
 function esc(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
+  return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 function setRoomCode(code) {
@@ -3181,6 +3182,7 @@ $('btn-create').addEventListener('click', async () => {
   try {
     const res = await fetch('/api/create', { method: 'POST' });
     const data = await res.json();
+    if (!res.ok) { notify(data.error || 'Failed to create game'); return; }
     setRoomCode(data.roomCode);
     setJoinRole('player');
     showScreen('screen-lobby');
@@ -3203,10 +3205,11 @@ $('btn-create-group').addEventListener('click', async () => {
   try {
     const res = await fetch('/api/create', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ groupId, groupName, sendInvite: true, fromName: playerName }),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ groupId, groupName, sendInvite: true }),
     });
     const data = await res.json();
+    if (!res.ok) { notify(data.error || 'Failed to create game'); return; }
     setRoomCode(data.roomCode);
     setJoinRole('player');
     showScreen('screen-lobby');
@@ -3257,11 +3260,17 @@ $('btn-send-tg').addEventListener('click', async () => {
   const originalHTML = btn.innerHTML;
   btn.disabled = true;
   try {
-    await fetch('/api/send-group-invite', {
+    const res = await fetch('/api/send-group-invite', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
       body: JSON.stringify({ room: roomCode }),
     });
+    if (!res.ok) {
+      const { error } = await res.json().catch(() => ({}));
+      notify(error || 'Could not invite the group');
+      btn.disabled = false;
+      return;
+    }
     btn.textContent = 'Sent!';
     setTimeout(() => { btn.innerHTML = originalHTML; btn.disabled = false; }, 2000);
   } catch {
