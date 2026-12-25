@@ -12,7 +12,8 @@ const usernames = { 5: 'ana', 6: 'chooser' }; // who the test commands come from
 let worker;
 
 test.beforeAll(async () => {
-  worker = await startWorker(4230, { TELEGRAM_BOT_TOKEN: 'test-token' }, {
+  // Pinned inside Bridge's Season 1: once a second season has started, the group board names the season.
+  worker = await startWorker(4230, { TELEGRAM_BOT_TOKEN: 'test-token', TEST_NOW_MS: String(Date.parse('2026-11-01T00:00:00+08:00')) }, {
     outboundService: async (request) => {
       const url = new URL(request.url);
       if (url.hostname !== 'api.telegram.org') return new MfResponse('blocked in tests', { status: 502 });

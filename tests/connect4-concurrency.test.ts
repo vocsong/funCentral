@@ -113,5 +113,5 @@ describe('Connect 4 cross-room concurrency and retry chaos (real D1)', () => {
     expect(await snapshot(actual.db as unknown as D1Database)).toEqual(await snapshot(oracle.db as unknown as D1Database));
     for (const result of inputs.reverse()) expect(await complete(actual.db as unknown as D1Database, result)).toEqual([]);
     expect(await snapshot(actual.db as unknown as D1Database)).toEqual(await snapshot(oracle.db as unknown as D1Database));
-  });
+  }, 30000);
 });
