@@ -217,13 +217,24 @@ for(const width of [320,390])test(`twelve oval seats stay individually readable 
    for(const b of boxes.slice(i+1)) expect(a.x+a.width<=b.x||b.x+b.width<=a.x||a.y+a.height<=b.y||b.y+b.height<=a.y).toBe(true);
  }
  const inspect=table.locator('[data-seat-id="p10"]');
- await expect(inspect.getByText('+2',{exact:true})).toBeVisible();
+ await expect(inspect.getByText('…',{exact:true})).toBeVisible();
  await inspect.focus();await inspect.press('Enter');
  await expect(inspect).toHaveAttribute('aria-pressed','true');await expect(inspect).toBeFocused();
  await expect(page.locator('[data-player-id="p10"]').getByLabel('8 number card')).toBeVisible();
  s.revision++;await push(page,s);await expect(inspect).toHaveAttribute('aria-pressed','true');await expect(inspect).toBeFocused();
  await expect(page.locator('[data-player-id="me"] .cards')).not.toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+for(const [width,shown] of [[1280,'4 more'],[390,'…']])test(`hidden cards on a seat never look like a Score Modifier at ${width}px`,async({page})=>{
+ await page.setViewportSize({width,height:844});const s=initial();
+ Object.assign(s.game.players[0],{numbers:[0,1,2,3,4,5],secondChance:true});s.game.players[1].bonuses=[4];
+ await setup(page,s);const seat=id=>page.locator(`#oval-seats [data-seat-id="${id}"]`), preview=id=>seat(id).locator('.f7-seat-preview');
+ await expect(preview('b')).toHaveText('9+4'); // a real +4 card
+ await expect(preview('me').locator('.f7-rank-more > :visible')).toHaveText(shown);
+ await expect(preview('me')).not.toContainText('+');
+ const [box,more]=await Promise.all([seat('me').boundingBox(),preview('me').locator('.f7-rank-more').boundingBox()]);
+ expect(more.x+more.width).toBeLessThanOrEqual(box.x+box.width);
 });
 
 test('your turn and target choice bring back your hand once without moving focus',async({page})=>{

@@ -311,7 +311,12 @@ dialog h3 { margin-top: 22px; color: var(--f7-gold); }
 .f7-seat-dot:empty { display: none; }
 .f7-seat-preview { display: flex; justify-content: center; gap: 2px; align-items: center; font-size: clamp(8px, 2.55cqw, 11px); }
 .f7-rank { border-radius: 2px; min-width: 10px; padding: 1px 2px; background: #e9eee0; color: #123129; font-weight: 850; }
-.f7-rank-more, .f7-rank-empty { color: #d5dece; }
+.f7-rank-more, .f7-rank-empty { color: #d5dece; white-space: nowrap; }
+.f7-more-count { display: none; }
+@container (min-width: 580px) {
+  .f7-more-count { display: inline; }
+  .f7-more-dots { display: none; }
+}
 #oval-seats .f7-seat-current { border-color: #f5c451; }
 #oval-seats .f7-seat-busted { background: #3e2530; border-color: #f7838e; }
 #oval-seats .f7-seat-eligible { border: 2px dashed #5effd5; }

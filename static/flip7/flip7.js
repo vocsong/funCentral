@@ -288,7 +288,12 @@
       const preview = make('span','f7-seat-preview');
       preview.setAttribute('aria-hidden','true');
       for (const rank of ranks.slice(0,previewLimit)) preview.append(make('span','f7-rank',rank));
-      if (ranks.length > previewLimit) preview.append(make('span','f7-rank-more',`+${ranks.length-previewLimit}`));
+      if (ranks.length > previewLimit) {
+        // Never "+4" here: that is also a Score Modifier. Seats without room for words show the ellipsis.
+        const more = make('span','f7-rank-more');
+        more.append(make('span','f7-more-count',`${ranks.length-previewLimit} more`),make('span','f7-more-dots','…'));
+        preview.append(more);
+      }
       if (!ranks.length) preview.append(make('span','f7-rank-empty','—'));
       seat.append(preview);
       return seat;
