@@ -168,8 +168,8 @@ export async function answerGameSelection(token: string, queryId: string, accept
 }
 
 /**
- * What an update asks for. Anyone can post an update to the webhook, so the names in it are
- * left out: the bot must not repeat them. See getGroupName and getMemberName.
+ * What an update asks for. The webhook secret is the first check; in case a forged update still
+ * gets through, the names in it are left out: the bot must not repeat them. See getGroupName and getMemberName.
  */
 export interface TelegramCommand {
   command: CommandName;
