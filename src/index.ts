@@ -715,7 +715,13 @@ export default {
     }
 
     if (url.pathname === '/api/telegram' && request.method === 'POST') {
-      // Always respond 200 — Telegram retries on non-200
+      // Authenticate before reading or acting on the update: Telegram sends the
+      // setWebhook secret_token in this header. Fail closed when unconfigured.
+      if (!env.TELEGRAM_WEBHOOK_SECRET) return new Response('Webhook unavailable', { status: 503 });
+      if (request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.TELEGRAM_WEBHOOK_SECRET) {
+        return new Response('Unauthorized', { status: 401 });
+      }
+      // Authenticated updates always get 200 — Telegram retries on non-200
       const body = await request.json().catch(() => null);
       const selection = parseGameSelection(body);
       const cmd = selection ? selection.command : parseUpdate(body);
