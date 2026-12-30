@@ -12,6 +12,8 @@ vi.mock('../src/connect4/room', () => ({ Connect4Room: class {} }));
 vi.mock('../src/omok/room', () => ({ OmokRoom: class {} }));
 vi.mock('../src/wordagents/room', () => ({ WordAgentsRoom: class {} }));
 vi.mock('../src/flip7/room', () => ({ Flip7Room: class {} }));
+vi.mock('../src/mahjong/room', () => ({ MahjongRoom: class {} }));
+vi.mock('../src/slowleak/room', () => ({ SlowLeakRoom: class {} }));
 vi.mock('../src/sixnimmt/room', () => ({ SixNimmtRoom: class {} }));
 
 const JWT_SECRET = 'request-auth-test-only';
@@ -35,7 +37,7 @@ function harness(bindings: Partial<Env> = {}) {
   const getByName = vi.fn(() => ({ fetch: vi.fn(async () => new Response('room')) }));
   const db = { prepare: vi.fn(() => { throw new Error('D1 must not be touched'); }), batch: vi.fn() };
   const rooms = Object.fromEntries(
-    ['GAME', 'REGICIDE', 'TAIDI', 'CONNECT4', 'OMOK', 'SIXNIMMT', 'WORDAGENTS', 'FLIP7'].map((game) => [`${game}_ROOM`, { getByName }]),
+    ['GAME', 'REGICIDE', 'TAIDI', 'CONNECT4', 'OMOK', 'MAHJONG', 'SIXNIMMT', 'WORDAGENTS', 'FLIP7', 'SLOWLEAK'].map((game) => [`${game}_ROOM`, { getByName }]),
   );
   const env = {
     ...rooms, DB: db, JWT_SECRET, TELEGRAM_BOT_TOKEN: 'test-token', TELEGRAM_BOT_USERNAME: 'local_test_only', ...bindings,
