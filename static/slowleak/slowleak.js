@@ -23,10 +23,22 @@ const store = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
   set(key, value) { try { localStorage.setItem(key, value); } catch { /* blocked */ } },
 };
-/** Per-tab memory of the role cards already shown, so a reload does not deal them out again. */
-const seen = {
-  has(id) { try { return sessionStorage.getItem('slowleakRole') === id; } catch { return false; } },
-  add(id) { try { sessionStorage.setItem('slowleakRole', id); } catch { /* blocked */ } },
+/** Per-tab memory that outlasts a reload or, where storage is blocked, lasts as long as the page. */
+const tabMemory = {
+  kept: new Map(),
+  get(key) {
+    if (this.kept.has(key)) return this.kept.get(key);
+    try { return sessionStorage.getItem(key); } catch { return null; }
+  },
+  set(key, value) { this.kept.set(key, value); try { sessionStorage.setItem(key, value); } catch { /* blocked */ } },
+};
+/** The role card already shown, so a reload does not deal it out again. */
+const seen = { has: (id) => tabMemory.get('slowleakRole') === id, add: (id) => tabMemory.set('slowleakRole', id) };
+/** Whether this viewer covered up their secrets in this shift. Only they can uncover them. */
+const covered = {
+  key: () => `slowleakHidden ${view.game.id} ${myId()}`,
+  get: () => tabMemory.get(covered.key()) === 'on',
+  set: (on) => tabMemory.set(covered.key(), on ? 'on' : 'off'),
 };
 const motionOK = () => !matchMedia('(prefers-reduced-motion: reduce)').matches && !document.hidden;
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -200,6 +212,8 @@ const site = window.SlowLeakSite($('site'), Art);
 /** Milliseconds until the burst or opened well in the newest scene can be seen. */
 let moment = 0;
 const autoJoined = new Set();
+/** Came in while a shift was on: they watch, and only take a seat when they ask for one. */
+let watchOnly = false;
 const modalStack = [];
 
 const connected = () => ready && socket?.readyState === WebSocket.OPEN;
@@ -304,7 +318,9 @@ function connect() {
 }
 
 function showFatal(code) {
-  // The overlay must be reachable: close any dialog so nothing above it stays inert.
+  // The overlay must be reachable: close any dialog, and hold back results still on their way, so nothing makes it inert.
+  clearTimeout(overTimer);
+  overTimer = 0;
   confirmDone?.(false);
   for (const modal of document.querySelectorAll('.sl-modal:not(.hidden)')) hideModal(modal.id);
   $('reconnect-message').textContent = code === 4409 ? 'This room is open in another tab or device.'
@@ -324,15 +340,19 @@ function onState(next) {
   if (view && next.revision < view.revision) return;
   const prev = view;
   const g = next.game;
-  const sameShift = !!g && prev?.game?.id === g.id;
+  // Signing in or out elsewhere can bring this tab back as someone else. A watcher's id changes on every connection, but they have no secrets.
+  const sameViewer = prev?.you?.id === next.you?.id || !(prev?.game?.me || g?.me);
+  const sameShift = !!g && prev?.game?.id === g.id && sameViewer;
   view = next;
+  roleHidden = !!g?.me && covered.get();
   ready = true;
   retryDelay = 800;
   clearPending();
   setConn(true, 'Live · room synced');
 
   if (leaving && !seated()) { leaving = false; goHome(); return; }
-  if (profile && !seated() && !g && !view.you?.removed && !autoJoined.has(room)) {
+  if (g && !seated()) watchOnly = true;
+  if (profile && !seated() && !g && !watchOnly && !view.you?.removed && !autoJoined.has(room)) {
     autoJoined.add(room);
     socket.send(JSON.stringify({ type: 'join' }));
   }
@@ -356,8 +376,6 @@ function onState(next) {
   if (sameShift) announce(prev.game, g);
   if (g?.phase === 'playing' && g.me && !seen.has(g.id)) {
     seen.add(g.id);
-    roleHidden = false;
-    render();
     showRole();
   }
   if (g?.phase === 'finished' && !overDismissed) {
@@ -367,10 +385,14 @@ function onState(next) {
   }
 }
 
+/** Close everything private to this shift, and leave nothing of it behind in the page. */
 function closeShiftDialogs() {
   peek = null;
   memberOpen = null;
   for (const id of ['modal-role', 'modal-peek', 'modal-member']) hideModal(id);
+  for (const id of ['role-title', 'role-goal', 'role-tips', 'peek-art', 'peek-title', 'peek-body', 'btn-say-good', 'btn-say-bad', 'member-facts', 'hand']) $(id).replaceChildren();
+  $('role-art').removeAttribute('src');
+  $('modal-role').classList.remove('bad');
 }
 
 /** Keep a planned move only while it is still possible on the new site. */
@@ -1092,8 +1114,10 @@ function navigate() {
   view = null;
   fatal = false;
   leaving = false;
+  watchOnly = false;
   clearPlan();
   hideFatal();
+  confirmDone?.(false); // it asked about the room being left
   room = next;
   $('input-code').value = room;
   render();
@@ -1155,7 +1179,7 @@ on('btn-abandon', 'click', async () => {
     if (view?.game?.id === id && playing()) send('abandon');
   }
 });
-on('btn-role', 'click', () => { roleHidden = !roleHidden; render(); });
+on('btn-role', 'click', () => { roleHidden = !roleHidden; covered.set(roleHidden); render(); });
 on('btn-role-ok', 'click', () => hideModal('modal-role'));
 on('btn-turn', 'click', () => { turnPipe(); renderGame(); });
 on('btn-play', 'click', () => playChosen('fix'));
@@ -1258,7 +1282,7 @@ function showSignedOut(message = '') {
   FunAuth.mountLogin($('login-section'), (p) => {
     showSignedIn(p);
     // Reconnect so the room sees the verified identity, then auto-join.
-    if (room) { autoJoined.delete(room); connect(); }
+    if (room) { autoJoined.delete(room); watchOnly = false; connect(); }
   });
 }
 async function identify() {

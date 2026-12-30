@@ -250,6 +250,61 @@ test('the role card is dealt once a shift, not again on reload', async ({ page }
   await expect(page.locator('#modal-role')).toBeHidden();
 });
 
+test('Hide role outlasts a reload, until the player shows it again', async ({ page }) => {
+  const know = page.locator('#know'), role = page.locator('#btn-role');
+  const hand = [{ kind: 'tee', cracked: true }, 'bend', 'straight', 'wrench', 'rod'];
+  await open(page, state(table({ role: 'saboteur', hand })));
+  await expect(held(page, 'T-pipe')).toHaveAccessibleName(/cracked/);
+  await role.click();
+  for (let reload = 0; reload < 2; reload++) {
+    await page.reload();
+    await expect(page.locator('.sl-card')).toHaveCount(5);
+    await expect(know).toHaveText('Hidden. Tap “Show role” to see it again.');
+    expect(await page.locator('body').ariaSnapshot()).not.toMatch(/crack|saboteur/i);
+    await expect(page.locator('.sl-card-crack')).toBeHidden();
+  }
+  await role.click();
+  await expect(held(page, 'T-pipe')).toHaveAccessibleName(/cracked/);
+  await page.reload();
+  await expect(know).toContainText('You’re the only saboteur');
+});
+
+test('with session storage blocked, updates neither uncover a hidden role nor deal the card again', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('blocked'); } }));
+  const game = table({ role: 'saboteur' });
+  await open(page, state(game), { quiet: false });
+  await page.locator('#btn-role-ok').click();
+  await page.locator('#btn-role').click();
+  for (const revision of [2, 3]) {
+    await push(page, state(game, { revision, watchers: revision }));
+    await expect(page.locator('#tb-watchers')).toHaveText(`👁 ${revision}`);
+    await expect(page.locator('#modal-role')).toBeHidden();
+    await expect(page.locator('#know')).toHaveText('Hidden. Tap “Show role” to see it again.');
+  }
+});
+
+for (const [who, viewer] of [['a guest', 'guest_1'], ['another player', seat(1)]]) {
+  test(`private dialogs close and empty when the same shift is now seen by ${who}`, async ({ page }) => {
+    const game = table({ role: 'saboteur', hand: [{ kind: 'tee', cracked: true }, 'bend', 'straight', 'wrench', 'rod'] });
+    const left = () => page.locator('#modal-role, #modal-peek, #hand').evaluateAll((nodes) => nodes.map((node) => node.textContent).join(' '));
+    await open(page, state(game), { quiet: false });
+    await expect(page.locator('#role-title')).toHaveText('You’re a saboteur');
+    await push(page, state(game, { viewer }));
+    await expect(page.locator('#modal-role')).toBeHidden();
+    expect(await left()).not.toMatch(/saboteur|cracked/i);
+    await expect(page.locator('#role-art')).not.toHaveAttribute('src', /saboteur/);
+
+    // The same for what a rod has just shown.
+    await push(page, state(game));
+    const looked = engine.applyMove(game, 'me', { type: 'use', card: 904, target: 2 });
+    await push(page, state(looked, { revision: 2 }));
+    await expect(page.locator('#peek-title')).toHaveText('The right well is the spring');
+    await push(page, state(looked, { revision: 2, viewer }));
+    await expect(page.locator('#modal-peek')).toBeHidden();
+    expect(await left()).not.toMatch(/spring|cracked/i);
+  });
+}
+
 // ---------- Tools, bins and talk ----------
 test('taking a pipe out while it is still bursting does not freeze the site', async ({ page }) => {
   const errors = [];
@@ -611,6 +666,23 @@ test('only the host can go on, once everyone is back, and a late joiner can take
   expect(await joins(page)).toBe(1);
 });
 
+test('results that were still on their way do not cover the way back from another tab', async ({ page }) => {
+  await page.clock.install();
+  await open(page, state(lastPipe()));
+  const done = state(crewWin(), { revision: 2 }), overlay = page.locator('#overlay-reconnect'), over = page.locator('#modal-over');
+  await push(page, done);
+  await drop(page, 4409);
+  await expect(overlay).toBeVisible();
+  await page.clock.runFor(15_000);
+  await expect(over).toBeHidden();
+  expect(await overlay.evaluate((node) => node.inert)).toBe(false);
+  await page.locator('#btn-reconnect').click();
+  await page.clock.runFor(100);
+  await push(page, done);
+  await expect(overlay).toBeHidden();
+  await expect(over).toBeVisible(); // they are shown once this tab has the room again
+});
+
 test('a stalled turn can be skipped only when the wait is over', async ({ page }) => {
   await page.clock.install();
   const game = table({ turn: 1 }), skip = page.locator('#btn-skip');
@@ -709,6 +781,37 @@ test('a signed-in visitor takes a seat once, and a removed player is told and no
   await expect(page.locator('#lobby-wait')).toContainText('You can keep watching');
   await expect(page.locator('#btn-take-seat')).toBeHidden();
   expect(await joins(page)).toBe(1);
+});
+
+test('someone who came to watch a shift is not seated when it returns to the lobby, unless they ask', async ({ page }) => {
+  const watcher = seat(9);
+  await open(page, state(table(), { viewer: watcher }));
+  await expect(page.locator('#dock-hint')).toContainText('You’re watching');
+  await push(page, state(null, { viewer: watcher, revision: 2 }));
+  await expect(page.locator('#lobby-wait')).toHaveText('You’re watching. Join this room to play.');
+  expect(await joins(page)).toBe(0);
+  await drop(page, 1006); // nor by a reconnect
+  await expect.poll(() => page.evaluate(() => window.socketNow.readyState)).toBe(1);
+  await push(page, state(null, { viewer: watcher, revision: 3 }));
+  await expect(page.locator('#tb-conn')).not.toHaveClass(/offline/);
+  expect(await joins(page)).toBe(0);
+  await page.locator('#btn-take-seat').click();
+  expect(await joins(page)).toBe(1);
+});
+
+test('a question about one room is dropped when another room is opened', async ({ page }) => {
+  await open(page, state(null));
+  await page.getByRole('button', { name: 'Remove Mei Ling from room' }).click();
+  await expect(page.locator('#confirm-title')).toHaveText('Remove Mei Ling?');
+  await page.evaluate(() => { location.hash = 'EFGH'; });
+  await expect(page.locator('#tb-room')).toHaveText('EFGH');
+  await expect(page.locator('#tb-conn')).not.toHaveClass(/offline/);
+  await expect(page.locator('#modal-confirm')).toBeHidden();
+  await page.evaluate(() => document.getElementById('confirm-ok').click());
+  expect(await sent(page)).toEqual([]);
+  await page.getByRole('button', { name: 'Remove Mei Ling from room' }).click();
+  await page.locator('#confirm-ok').click();
+  expect(await sent(page)).toEqual([{ type: 'kick', playerId: seat(1) }]);
 });
 
 test('the host can start once enough players are online', async ({ page }) => {

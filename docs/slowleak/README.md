@@ -71,11 +71,11 @@ Three details keep the secrets safe and are easy to break:
 
 ## Rooms
 
-- Creating a room or taking a seat needs the shared Telegram sign-in. Signed-out visitors can watch with the invite and sign in from the lobby without losing it.
+- Creating a room or taking a seat needs the shared Telegram sign-in. Signed-out visitors can watch with the invite and sign in from the lobby without losing it. Someone who arrives during a shift stays a watcher until they ask for a seat.
 - The first player seated is the host, and the first connected player stands in while they are offline. The host starts a shift (three or more players, everyone online), removes players between shifts, and can end a shift early. A removed player can watch but not come back.
 - Seats are locked during a shift. A reload keeps the seat. Opening the room in a second tab moves the seat there, and the first tab can take it back.
 - Laying, using a tool, binning and skipping carry the `gameId` and `revision` the player was looking at. Pointing and telling are “quiet”: they are saved and sent out without changing the revision, so they never spoil the turn someone is taking.
-- Another seated player may skip a stalled turn after 120 seconds, or 30 seconds after the player whose turn it is lost their connection. Those 30 seconds count from the drop, so a refresh is safe.
+- Another seated player may skip a stalled turn after 120 seconds, or 30 seconds after the player whose turn it is lost their connection. Those 30 seconds count from the drop, even if it came before their turn, so a refresh is safe.
 - Deals use `crypto.getRandomValues`. There is no seed or debug endpoint, not even in development.
 - A 30-minute clean-up alarm stays armed for as long as the room exists, and only deletes a room nobody is connected to.
 
@@ -104,7 +104,7 @@ The canvas is only a picture. Each square is a real button on top of it. The pai
 - Every square has a full spoken description: position, pipe, who laid it, whether it holds water, and which sides it joins. The site is one tab stop. Arrow keys move around it, Enter places a pipe, Enter again or R turns it, and Esc puts the card back.
 - Hints, the last move and messages are polite live regions. Dialogs keep the keyboard inside, make the page behind them inert, close on Esc and hand focus back.
 - Colour is never the only cue. A crack is drawn as a fracture and named in words, and the hint line says who laid a pipe.
-- **Hide role** covers the role, partners, cracks and anything learned, in the spoken names too, so a phone can lie on the table.
+- **Hide role** covers the role, partners, cracks and anything learned, in the spoken names too, so a phone can lie on the table. It stays covered through a reload until the player shows it again.
 - With reduced motion the site is one still picture per change and the page has no running animations. Sound is off until switched on.
 
 ## Checks

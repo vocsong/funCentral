@@ -3,6 +3,7 @@
 // so a test that needs a certain hand has the host deal again until it comes up.
 const { test, expect: base } = require('@playwright/test');
 const { startWorker } = require('./live-worker.cjs');
+const { shift, state: viewState } = require('./slowleak-fixture.cjs');
 // Four browsers and a Worker share the machine with whatever else is running, so be patient, not flaky.
 const expect = base.configure({ timeout: 15_000 });
 test.describe.configure({ timeout: 180_000 });
@@ -29,30 +30,78 @@ async function tab(context, path, details = {}) {
 async function client(browser, name, path = '/slowleak/', mobile = false) {
   const context = await browser.newContext(mobile ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1366, height: 900 } });
   await context.route('**/*', (route) => new URL(route.request().url()).origin === worker.origin ? route.continue() : route.abort());
+  let account = null;
   if (name) {
-    const { token } = await fetch(`${worker.origin}/api/auth/dev`, { method: 'POST', body: JSON.stringify({ displayName: name }) }).then((r) => r.json());
+    const { token, telegramId } = await fetch(`${worker.origin}/api/auth/dev`, { method: 'POST', body: JSON.stringify({ displayName: name }) }).then((r) => r.json());
     await context.addInitScript((t) => localStorage.setItem('authToken', t), token);
+    account = `tg_${telegramId}`;
   }
-  return tab(context, path, { name, mobile });
+  return tab(context, path, { name, mobile, account });
 }
 
-/** What a viewer who is not a saboteur was sent, in any raw frame of a running shift, that they must not know. */
-function leaks({ frames, name }) {
-  return frames.filter((raw) => raw !== 'pong').flatMap((raw) => {
-    const { game } = JSON.parse(raw);
-    if (game?.phase !== 'playing' || game.me?.role === 'saboteur') return [];
-    return [
+/**
+ * What anyone was sent, in any raw frame of a running shift, that they must not know. A frame is judged by the account
+ * its browser signed in with, never by who the frame says it is for. A player's role is the one laid open when the shift
+ * ended; if it was called off, it is the one role they were told all along, and no more may claim it than there are saboteurs.
+ */
+function leaks(clients) {
+  const sent = clients.flatMap(({ frames, name, account = null }) => frames.filter((raw) => raw !== 'pong')
+    .map((raw) => ({ raw, account, who: name ?? 'The guest', ...JSON.parse(raw) })).filter(({ game }) => game));
+  const shifts = new Map();
+  for (const { account, game } of sent) {
+    if (!shifts.has(game.id)) shifts.set(game.id, { told: new Map(), cast: null });
+    const known = shifts.get(game.id);
+    if (game.phase === 'finished') known.cast = new Map(game.members.map((m) => [m.id, m.role]));
+    else if (account && game.me) known.told.set(account, new Set([...known.told.get(account) ?? [], game.me.role]));
+  }
+  const roleOf = (id, account) => {
+    const { told, cast } = shifts.get(id), roles = told.get(account);
+    return cast ? cast.get(account) : roles?.size === 1 ? [...roles][0] : null;
+  };
+  const crowded = [...shifts].filter(([id, { told }]) => [...told.keys()].filter((account) => roleOf(id, account) === 'saboteur').length
+    > sent.find(({ game }) => game.id === id).game.saboteurs).map(() => 'Too many players were told they are the saboteur');
+  return crowded.concat(sent.flatMap(({ raw, account, who, you, game }) => {
+    if (game.phase !== 'playing') return [];
+    const role = game.members.some((m) => m.id === account) ? roleOf(game.id, account) : null;
+    const wrong = [
+      (account ? you.id !== account : !you.id.startsWith('guest_')) && 'a view meant for someone else',
+      game.me && game.me.role !== role && 'a private view that is not theirs',
+    ];
+    return (role === 'saboteur' ? wrong : [
+      ...wrong,
       raw.includes('"cracked"') && 'a cracked pipe', raw.includes('"deck"') && 'the deck',
       (raw.includes('"saboteur"') || game.members.some((m) => m.role !== null)) && 'a role',
       (raw.includes('"spring":true') || game.wells.some((well) => well.spring !== null && !well.opened)) && 'the spring',
-    ].filter(Boolean).map((secret) => `${name ?? 'The guest'} was sent ${secret}`);
-  });
+    ]).filter(Boolean).map((secret) => `${who} was sent ${secret}`);
+  }));
 }
 test.afterEach(async () => {
   const clients = open.splice(0);
   await Promise.all(clients.map((c) => c.context.close()));
   expect(clients.flatMap((c) => c.errors)).toEqual([]);
-  expect([...new Set(clients.flatMap(leaks))]).toEqual([]);
+  expect([...new Set(leaks(clients))]).toEqual([]);
+});
+
+test('the check on every frame knows who each one was sent to', () => {
+  const game = shift({ players: 3, saboteurs: ['tg_2'], hand: ['tee', { kind: 'bend', cracked: true }] });
+  const over = { ...structuredClone(game), phase: 'finished', winner: 'crew' };
+  const frame = (viewer, of = game) => JSON.stringify(viewState(of, { viewer }));
+  /** An honest shift, told to its three players and a guest, with some frames more. */
+  const found = (extra = {}, ended = false) => leaks([['Crew', 'me'], ['Other', 'tg_1'], ['Saboteur', 'tg_2'], [null, null]].map(([name, account]) => ({
+    name, account, frames: ['pong', frame(account ?? 'guest_1'), ...(extra[name ?? 'Guest'] ?? []), ...(ended ? [frame(account ?? 'guest_1', over)] : [])],
+  })));
+  /** Their own envelope, with somebody else's secrets inside. */
+  const slipped = (viewer, from) => JSON.stringify({ ...JSON.parse(frame(from)), you: { id: viewer, removed: false } });
+  for (const ended of [false, true]) {
+    expect(found({}, ended)).toEqual([]);
+    expect(found({ Guest: [frame('tg_2')] }, ended)).toContain('The guest was sent a view meant for someone else');
+    expect(found({ Guest: [slipped('guest_1', 'tg_2')] }, ended)).toContain('The guest was sent a private view that is not theirs');
+    expect(found({ Guest: [slipped('guest_1', 'me')] }, ended)).toContain('The guest was sent a private view that is not theirs');
+    expect(found({ Crew: [slipped('me', 'tg_2')] }, ended)).toContain('Crew was sent a private view that is not theirs');
+  }
+  // A crew member told from the first frame to the last that they are the saboteur, in a shift that never ends.
+  const lied = [['me', slipped('me', 'tg_2')], ['tg_2', frame('tg_2')]].map(([account, raw]) => ({ name: account, account, frames: [raw] }));
+  expect(leaks(lied)).toEqual(['Too many players were told they are the saboteur']);
 });
 
 /** A lobby with three seated players, the host first, and a signed-out watcher unless told otherwise. */
@@ -249,7 +298,7 @@ test('a reload keeps the seat without dealing the role card again, and a second 
     expect(after.players).toEqual(before.players);
   }
 
-  const second = await tab(host.context, `/slowleak/#${(await state(host)).roomCode}`, { name: host.name });
+  const second = await tab(host.context, `/slowleak/#${(await state(host)).roomCode}`, { name: host.name, account: host.account });
   await expect(second.page.locator('#modal-role')).toBeVisible();
   await expect(host.page.locator('#overlay-reconnect')).toBeVisible();
   await expect(host.page.locator('#reconnect-message')).toContainText('open in another tab');

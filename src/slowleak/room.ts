@@ -58,11 +58,11 @@ function effectiveHost(state: State): string | null {
   return state.players.find(p => p.connected)?.id ?? state.hostId;
 }
 
-/** When the current turn may be skipped. A drop is timed from the drop, so a page refresh never costs a turn. */
+/** When the current turn may be skipped. A drop is timed from the drop, even one before the turn came round, so a page refresh never costs a turn. */
 function skipAt(state: State): number {
   const player = state.players.find(p => p.id === current(state.game!).id);
   const patient = state.turnStartedAt + SKIP_ONLINE_MS;
-  return player?.awaySince == null ? patient : Math.min(patient, Math.max(state.turnStartedAt, player.awaySince) + SKIP_OFFLINE_MS);
+  return player?.awaySince == null ? patient : Math.min(patient, player.awaySince + SKIP_OFFLINE_MS);
 }
 
 function requireShift(state: State, msg: Command): Game {

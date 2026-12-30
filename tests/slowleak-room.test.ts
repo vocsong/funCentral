@@ -404,6 +404,42 @@ describe('Slow Leak shifts', () => {
     expect(other.state().skipIn).toBeGreaterThan(115_000);
   }, T);
 
+  it('time an absent player from when they dropped, not from when their turn came', async () => {
+    const { room, seats } = await shift();
+    const order = seats[0].state().game.members.map((m: any) => m.id);
+    const actor = onTurn(seats), nextId = order[(order.indexOf(actor.id) + 1) % 3];
+    const away = seats.find(seat => seat.id === nextId)!, here = seats.filter(seat => seat !== away);
+    const other = here.find(seat => seat !== actor)!;
+    away.close();
+    await soon(() => other.state().players.find((p: any) => p.id === nextId).connected).toBe(false);
+    const dropped = (ago: number) => arrange(room, here, state => { state.players.find((p: any) => p.id === nextId).awaySince = Date.now() - ago; });
+
+    // Ten seconds gone before their turn leaves twenty of the thirty.
+    await dropped(10_000);
+    actor.send(bin(actor));
+    await soon(() => other.state().game.turnId).toBe(nextId);
+    expect(other.state().skipIn).toBeGreaterThan(10_000);
+    expect(other.state().skipIn).toBeLessThanOrEqual(20_000);
+    other.send({ type: 'skip', ...stamp(other) });
+    await refused(other, /you can skip this turn in/i);
+
+    // Once the thirty are up nobody waits again, this lap or the next.
+    await dropped(31_000);
+    for (let lap = 0; lap < 2; lap++) {
+      expect(other.state().skipIn).toBe(0);
+      const { revision } = other.state();
+      other.send({ type: 'skip', ...stamp(other) });
+      await soon(() => other.state().revision).toBe(revision + 1);
+      expect(other.state().game.log.at(-1)).toEqual({ t: 'skip', by: nextId });
+      for (const seat of [other, actor]) {
+        await soon(() => seat.state().game.turnId).toBe(seat.id);
+        seat.send(bin(seat));
+        await soon(() => seat.state().game.turnId).not.toBe(seat.id);
+      }
+      await soon(() => other.state().game.turnId).toBe(nextId);
+    }
+  }, T);
+
   it('come back whole after a reconnect and a cold restart', async () => {
     const { code, seats } = await shift();
     const actor = onTurn(seats), { revision } = actor.state();
