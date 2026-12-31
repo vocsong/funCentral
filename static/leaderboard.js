@@ -37,8 +37,9 @@ window.FunLeaderboard = (() => {
     const row = (e, me) => `<div class="lb-row${me ? ' lb-me' : ''}">
       <span class="lb-rank">${me ? `#${e.rank}` : (medals[e.rank - 1] || `#${e.rank}`)}</span>
       <span class="lb-name">${me ? 'You' : esc(e.displayName)}</span>
-      <span class="lb-elo">${game === 'mahjong' ? e.points : e.elo}${e.provisional ? '<span class="lb-provisional" title="Provisional: fewer than 20 rated games this season">P</span>' : ''}</span>
-      <span class="lb-stats">${esc(GAMES[game].stats(e))}</span>
+      ${game === 'mahjong' ? `<span style="text-align:right"><span class="lb-elo">${esc(e.elo ?? '—')}</span><br><small>${esc(e.ratedHands ?? 0)} rated</small></span>` :
+      `<span class="lb-elo">${e.elo}${e.provisional ? '<span class="lb-provisional" title="Provisional: fewer than 20 rated games this season">P</span>' : ''}</span>`}
+      <span class="lb-stats">${game === 'mahjong' ? esc(e.points) + ' pts<br>' : ''}${esc(GAMES[game].stats(e))}</span>
     </div>`;
     let html = data.top.map((e) => row(e, false)).join('');
     // The server decides whether this identity is outside the top rows.
@@ -60,7 +61,7 @@ window.FunLeaderboard = (() => {
    * already fetched; `footer` is optional extra HTML (Bridge's "Full stats" link).
    * Renders nothing when neither board has entries, like Bridge always has.
    */
-  async function mount(el, { game = 'bridge', bridgeData, footer = '' } = {}) {
+  async function mount(el, { game = 'bridge', mahjongProfile = 'sg', bridgeData, footer = '' } = {}) {
     if (!el) return;
     const revision = {};
     mounts.set(el, revision);
@@ -68,7 +69,7 @@ window.FunLeaderboard = (() => {
     // existing boards or callers waiting for their first render.
     // Payout scales differ. Never add a Hong Kong score to the Singapore standings.
     const pendingMahjong = fetchBoard('mahjong');
-    let profile = 'sg';
+    let profile = mahjongProfile;
     let hkBoard;
     function loadHK() {
       if (hkBoard !== undefined) return;
@@ -98,7 +99,7 @@ window.FunLeaderboard = (() => {
         </div>` : '';
       const displayed = current === 'mahjong' && profile === 'hk' ? hkBoard : boards[current];
       const foot = current === 'mahjong'
-        ? '<div class="lb-footer">Net points · Four-player hands only</div>'
+        ? '<div class="lb-footer">Rating · Net points · Wins / Draws / Games</div>'
         : current === 'bridge' ? (footer ? `<div class="lb-footer">${footer}</div>` : '') : current === 'taidi' ? TAIDI_FOOTER : current === 'connect4' ? CONNECT4_FOOTER : current === 'omok' ? OMOK_FOOTER : REGICIDE_FOOTER;
       el.innerHTML = `<div class="lb-card"><div class="lb-header">🏆 Leaderboard</div><div class="lb-tabs" role="group" aria-label="Leaderboard game">${tabs}</div>${seasons}${rows(current, displayed)}${foot}</div>`;
       for (const b of el.querySelectorAll('.lb-tab')) b.addEventListener('click', () => { current = b.dataset.game; draw(); });
@@ -123,9 +124,10 @@ window.FunLeaderboard = (() => {
       if (mounts.get(el) !== revision) return;
       // Keep season history reachable even when every current board is empty.
       const hasSeasons = boards.bridge?.seasons?.length > 1;
-      if (!hasSeasons && !hkBoard?.top?.length && !Object.values(boards).some((b) => b?.top?.length)) { el.innerHTML = ''; return; }
+      if (game !== 'mahjong' && !hasSeasons && !hkBoard?.top?.length && !Object.values(boards).some((b) => b?.top?.length)) { el.innerHTML = ''; return; }
       draw();
     };
+    if (profile === 'hk') loadHK();
     refresh();
     void pendingMahjong.then((data) => {
       boards.mahjong = data;

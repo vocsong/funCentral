@@ -80,22 +80,10 @@ el('reset').onclick = () => {
     if (confirm('Abandon game? This ends private practice and clears this table’s points. No ranked scores change.')) send('abandon');
   }
 };
-el('board').onclick = async () => {
-  const rules = options();
-  el('leader-profile').textContent = profileFor(rules).name;
+el('board').onclick = () => {
   el('leaders').showModal();
   el('rankings').textContent = 'Loading…';
-  try {
-    const res = await fetch('/api/mahjong/leaderboard?profile=' + rules.profile, { headers: headers() });
-    if (!res.ok) throw Error();
-    const { top, me } = await res.json();
-    if (options().profile !== rules.profile) return;
-    el('rankings').innerHTML = [...top, ...(me ? [{ ...me, displayName: 'You' }] : [])].map(e =>
-      `<div class="rank"><b>#${e.rank}</b><span>${esc(e.displayName)}<small>${e.wins} won · ${e.draws} drawn · ${e.gamesPlayed} played</small></span><strong>${signed(e.points)}</strong></div>`
-    ).join('') || 'No completed live hands yet.';
-  } catch {
-    if (options().profile === rules.profile) el('rankings').textContent = 'Leaderboard unavailable. Try again later.';
-  }
+  window.FunLeaderboard.mount(el('rankings'), { game: 'mahjong', mahjongProfile: options().profile });
 };
 
 function headers() {
@@ -198,12 +186,14 @@ function results(s) {
   const house = profileFor(g.rules);
   const draw = winner === null;
   const title = draw ? 'Wall exhausted' : esc(s.seats[winner].name) + ' wins';
-  const summary = draw ? 'A draw · No points exchanged'
-    : (from === null ? 'Self-draw' : 'Discard by ' + esc(s.seats[from].name)) + ' · ' + tai + ' ' + house.unit;
+  const payouts = g.payouts ?? [];
+  const summary = draw ? 'A draw · ' + (payouts.length ? 'Only instant payouts count' : 'No points exchanged')
+    : (from === null ? 'Self-draw' : esc(s.seats[from].name) + ' pays for the table') + ' · ' + tai + ' ' + house.unit;
   const rack = draw ? [] : [...g.players[winner].melds.flatMap(m => m.tiles), ...g.players[winner].hand];
   el('scores').innerHTML = `<p class="eyebrow">${house.name} · Hand ${g.handNumber}</p><h2>${title}</h2><p>${summary}</p>
     <div class="winning">${rack.map(tile).join('')}</div>
     <p>${items.map(it => esc(it.name) + ' +' + it.tai + ' ' + house.unit).join(' · ')}${items.reduce((n, it) => n + it.tai, 0) > tai ? ' · Capped' : ''}</p>
+    ${payouts.length ? `<p>Instant payouts: ${payouts.map(p => esc(s.seats[p.seat].name) + ' · ' + esc(p.name) + ' +' + 3 * p.each).join(', ')}</p>` : ''}
     <div class="rank"><span>Points</span><small>Hand</small><small>Table</small></div>
     ${s.seats.map((p, i) => `<div class="rank"><span>${esc(p.name)}</span><b>${signed(deltas[i])}</b><strong>${signed(p.score)}</strong></div>`).join('')}
     ${s.seat >= 0 && s.seat === s.host ? `<button id="next" class="cta" ${s.seats.some(p => !p.connected) ? 'disabled' : ''}>Next hand</button>
