@@ -89,7 +89,7 @@ const circles = [
   [11.6,'gbbg',[[23,31],[53,31],[23,71],[53,71]]],
   [10.4,'gbrbg',[[22,29],[54,29],[38,50],[22,72],[54,72]]],
   [9.8,'ggrrrr',[[27,26],[49,26],[27,56],[49,56],[27,77],[49,77]]],
-  [9,'gggrrrr',[[24,20],[40,27],[56,34],[28,57],[49,57],[28,78],[49,78]]],
+  [9,'gggrrrr',[[25.5,19],[42,27],[58.5,35],[28,57],[49,57],[28,78],[49,78]]],
   [9.2,'bbbbbbbb',[20,40,60,80].flatMap(y => [[27,y],[49,y]])],
   [8.5,'gggrrrbbb',[28,51,74].flatMap(y => [[19,y],[38,y],[57,y]])],
 ];
@@ -186,9 +186,9 @@ export function tile(kind) {
   const label = k < 0 || k >= 42 ? '' : k < 27 ? k % 9 + 1 : k < 34 ? 'ESWNCFP'[k-27] : (k-34)%4 + 1;
   const color = k >= 18 && k < 27 || k >= 38 ? red : k >= 9 && k < 18 || k === 32 || k >= 34 ? blue : green;
   // Flowers are numbered on the right, seasons on the left.
-  const x = k >= 34 && k < 38 ? 57 : 3;
+  const place = k >= 34 && k < 38 ? 'x="69" text-anchor="end"' : 'x="3"';
   const html = `<span class="mj-tile${k < 0 ? ' mj-back' : ''}" role="img" aria-label="${tileName(k)}" title="${tileName(k)}"><svg viewBox="0 0 72 92" aria-hidden="true">${art}${label
-    ? `<text x="${x}" y="19" fill="${color}" stroke="#fff9e7" stroke-width="3" paint-order="stroke" font-family="Arial,sans-serif" font-weight="900" font-size="20">${label}</text>`
+    ? `<text ${place} y="19" fill="${color}" stroke="#fff9e7" stroke-width="3" paint-order="stroke" font-family="Arial,sans-serif" font-weight="900" font-size="20">${label}</text>`
     : ''}</svg></span>`;
   cache.set(k,html);
   return html;
